@@ -14,6 +14,7 @@ A Python script that batch-converts, crops, resizes and compresses images, **vid
 - Metadata (EXIF, GPS, camera info) stripped by default for smaller, more private files
 - Automatic de-interlacing for videos
 - **Remove image backgrounds** (transparent cut-outs, optional, via [rembg](https://github.com/danielgatis/rembg))
+- **Shape images**: rounded corners, circle, hexagon, diamond, star or heart, with a transparent outside
 - **Cut videos** to an exact time range such as `0:30` to `1:01`
 - Split a video's sound into a separate audio file, leaving a silent video, or save **just the audio** with no video file
 - Simple desktop **GUI**, an interactive menu, **or** command-line flags for scripting
@@ -53,6 +54,7 @@ Double-click **`launch_gui.bat`** to open the GUI (see [GUI](#gui)), or use the 
 - Pick the input and output folders (defaults are `input_folder` and `output_folder`); **Open** shows a folder in Explorer. The two must be different folders, so your originals can't be overwritten.
 - Tick **Images**, **Videos** and/or **Audio** and choose an output type for each.
 - **Video sound** (when Videos is ticked): keep it in the video, split it out into a silent video plus an audio file, or **audio only** to save just the sound with no video file. Audio taken from videos uses the Audio type.
+- **Image shape** cuts images to rounded corners (set the radius in the box: % of the shorter side, 50 = fully round), a circle, hexagon, diamond, star or heart. Shapes fill the picture, so pick the 1:1 crop for a perfect circle or star.
 - **Remove background** (when Images is ticked) makes the background transparent. **Cut videos** takes a start and end time (leave one blank for the start or end of the video).
 - Set crop ratio, maximum size, quality and metadata. Choose **Custom...** to type your own value. Options that don't apply to your choices are greyed out.
 - **Visual crop...** opens a crop editor for the images in the input folder. A crop frame in the chosen ratio floats over the picture; **drag** the picture to move it, **scroll** to zoom at the pointer, **flip** or **rotate** it 90°, and **tilt** it up to ±45° to straighten a horizon (a tilted crop zooms in just enough to never show empty corners). Each image you adjust gets a ✓ and is cropped exactly as framed; untouched images use the normal centre crop. **Clear** forgets them all.
@@ -86,7 +88,7 @@ Passing any argument switches to non-interactive mode. The default folders are t
 python script.py [-i INPUT] [-o OUTPUT] [-m {image,video,audio,both,all}] [-f FORMAT]
                  [--image-format FMT] [--video-format FMT] [--audio-format FMT]
                  [-a] [--audio-only] [-r RATIO] [-s SIZE] [-q QUALITY] [-k]
-                 [--remove-bg] [--start TIME] [--end TIME] [--no-alpha]
+                 [--remove-bg] [--shape SHAPE] [--radius PCT] [--start TIME] [--end TIME] [--no-alpha]
 ```
 
 | Flag | Description | Default |
@@ -105,6 +107,8 @@ python script.py [-i INPUT] [-o OUTPUT] [-m {image,video,audio,both,all}] [-f FO
 | `-q`, `--quality` | `1`–`100` or `lossless` | `80` |
 | `-k`, `--keep-metadata` | Keep camera info, dates and GPS location | stripped |
 | `--remove-bg` | Make image backgrounds transparent (needs rembg) | off |
+| `--shape` | Cut images to `rounded`, `circle`, `hexagon`, `diamond`, `star` or `heart` | none |
+| `--radius` | Corner radius for `--shape rounded`, as % of the shorter side (50 = fully round) | `10` |
 | `--start` | Cut videos from this time: `0:30`, `1:02:03` or seconds | start of video |
 | `--end` | Cut videos at this time | end of video |
 | `--no-alpha` | Flatten transparent videos onto black instead of keeping their transparency | keep |
@@ -226,6 +230,19 @@ Only files directly inside the input folder are processed (subfolders are ignore
 - Runs on the CPU, so expect roughly a second or more per photo; the model loads once per run.
 - It runs after cropping and resizing. Output formats without transparency (JPG, BMP) get a white background; use PNG, WebP, TIFF or ICO to keep it transparent.
 - Animated images and videos are not processed; they are left as is.
+
+### Shapes
+
+Round profile pictures, app-style rounded corners and other cut-outs:
+
+```bash
+python script.py -f png -r 1:1 --shape circle          # round avatar
+python script.py -f webp --shape rounded --radius 8    # gently rounded corners
+```
+
+- The shape is applied last, after cropping, resizing and background removal, so its edges are smooth at the final size. It combines with **Remove background**: anything already transparent stays transparent.
+- Shapes stretch to fill the picture: a circle on a 16:9 photo is an oval. Crop to 1:1 for a regular circle, star or heart.
+- Use PNG, WebP, GIF, TIFF or ICO to keep the outside transparent; JPG and BMP fill it with white. Animated GIF/WebP/PNG get the shape on every frame.
 
 ### Transparency
 

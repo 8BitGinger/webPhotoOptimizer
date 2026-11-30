@@ -51,6 +51,8 @@ class App(ttk.Frame):
         self.keep_metadata = tk.BooleanVar(value=False)
         self.remove_bg = tk.BooleanVar(value=False)
         self.keep_alpha = tk.BooleanVar(value=True)
+        self.shape_var = tk.StringVar(value=script.SHAPE_CHOICES[0][0])
+        self.radius_var = tk.StringVar(value='10')
         self.trim_start = tk.StringVar()
         self.trim_end = tk.StringVar()
 
@@ -132,12 +134,16 @@ class App(ttk.Frame):
             opts, 2, 'Maximum size', self.size_var, [l for l, _ in script.SIZE_CHOICES], self.size_custom, 'e.g. 1600x900')
         self.quality_combo, self.quality_entry = self.option_row(
             opts, 3, 'Quality', self.quality_var, [l for l, _ in script.QUALITY_CHOICES], self.quality_custom, '1-100')
+        # Shape reuses the option row layout; its entry is the corner radius, live only for rounded corners
+        self.shape_combo, self.radius_entry = self.option_row(
+            opts, 4, 'Image shape', self.shape_var, [l for l, _ in script.SHAPE_CHOICES], self.radius_var,
+            'corner radius % (50 = round); 1:1 crop for a true circle')
         self.bg_check = ttk.Checkbutton(opts, text='Remove background from images (needs rembg; JPG/BMP get white)',
                                         variable=self.remove_bg)
-        self.bg_check.grid(row=4, column=0, columnspan=4, sticky='w', pady=(6, 0))
+        self.bg_check.grid(row=5, column=0, columnspan=4, sticky='w', pady=(6, 0))
 
         trim_row = ttk.Frame(opts)
-        trim_row.grid(row=5, column=0, columnspan=4, sticky='w', pady=(6, 0))
+        trim_row.grid(row=6, column=0, columnspan=4, sticky='w', pady=(6, 0))
         ttk.Label(trim_row, text='Cut videos: from').grid(row=0, column=0)
         self.trim_start_entry = ttk.Entry(trim_row, textvariable=self.trim_start, width=9)
         self.trim_start_entry.grid(row=0, column=1, padx=6)
@@ -150,10 +156,10 @@ class App(ttk.Frame):
         self.alpha_check = ttk.Checkbutton(
             opts, text='Keep video transparency (WEBM, MOV, MKV, GIF; MP4 gets black; MOV becomes ProRes 4444)',
             variable=self.keep_alpha)
-        self.alpha_check.grid(row=6, column=0, columnspan=4, sticky='w', pady=(6, 0))
+        self.alpha_check.grid(row=7, column=0, columnspan=4, sticky='w', pady=(6, 0))
 
         ttk.Checkbutton(opts, text='Keep metadata (camera info, date, GPS location, audio tags)',
-                        variable=self.keep_metadata).grid(row=7, column=0, columnspan=4, sticky='w', pady=(6, 0))
+                        variable=self.keep_metadata).grid(row=8, column=0, columnspan=4, sticky='w', pady=(6, 0))
 
         # Run controls
         controls = ttk.Frame(self)
@@ -224,6 +230,8 @@ class App(ttk.Frame):
             enable(entry, visual and combo.get() == 'Custom...')
 
         self.bg_check.configure(state='normal' if image_fmt else 'disabled')
+        enable(self.shape_combo, bool(image_fmt), readonly=True)
+        enable(self.radius_entry, bool(image_fmt) and dict(script.SHAPE_CHOICES)[self.shape_combo.get()] == 'rounded')
         self.alpha_check.configure(state='normal' if video_fmt in script.ALPHA_VIDEO_FORMATS else 'disabled')
         self.visual_btn.configure(state='normal' if image_fmt else 'disabled')
         self.clear_crops_btn.configure(state='normal' if image_fmt and self.crops else 'disabled')
@@ -264,6 +272,12 @@ class App(ttk.Frame):
         if self.do_video.get():
             trim = script.parse_trim(self.trim_start.get(), self.trim_end.get())
 
+        shape, radius = None, 10
+        if image_fmt:
+            shape = dict(script.SHAPE_CHOICES)[self.shape_combo.get()]
+            if shape == 'rounded':
+                radius = script.parse_radius(self.radius_var.get())
+
         crops = None
         if image_fmt and self.crops and script.same_folder(self.crop_folder, self.input_var.get()):
             crops = dict(self.crops)
@@ -272,7 +286,7 @@ class App(ttk.Frame):
                     image_fmt=image_fmt, video_fmt=video_fmt, audio_fmt=audio_fmt, ratio=ratio, size=size,
                     quality=quality, keep_metadata=self.keep_metadata.get(), split_audio_fmt=split_fmt,
                     audio_only=audio_only, remove_bg=bool(image_fmt) and self.remove_bg.get(), trim=trim,
-                    crops=crops, keep_alpha=self.keep_alpha.get())
+                    crops=crops, keep_alpha=self.keep_alpha.get(), shape=shape, radius=radius)
 
     # ---------- actions ----------
 

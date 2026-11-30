@@ -257,6 +257,62 @@ def make_icon_square(img):
     return canvas
 
 
+SHAPES = ('rounded', 'circle', 'hexagon', 'diamond', 'star', 'heart')
+MASK_SUPERSAMPLE = 4        # draw masks this much larger, then shrink: smooth, anti-aliased edges
+MASK_MAX_SIDE = 8000        # ...but never draw one bigger than this, to keep memory in check
+
+
+def star_points(points=5, inner=0.5):
+    """Corners of a star in a unit box (0..1 on both axes), pointing up.
+    points: how many tips; inner: radius of the inner corners as a fraction of the tips' radius."""
+    # TODO(human): return the 2 * points (x, y) corners, alternating tip / inner corner
+    raise NotImplementedError
+
+
+def heart_points(steps=200):
+    """Outline of the classic parametric heart, scaled to fill a unit box."""
+    pts = [(16 * math.sin(t) ** 3, -(13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)))
+           for t in (2 * math.pi * i / steps for i in range(steps))]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return [((x - min(xs)) / (max(xs) - min(xs)), (y - min(ys)) / (max(ys) - min(ys))) for x, y in pts]
+
+
+# Polygon shapes in a unit box; they stretch to the image, so crop to 1:1 for a regular shape
+SHAPE_POLYGONS = {
+    'hexagon': lambda: [(0.5 + 0.5 * math.cos(math.radians(a)), 0.5 + 0.5 * math.sin(math.radians(a)))
+                        for a in range(-90, 270, 60)],  # flat sides left and right, a point on top
+    'diamond': lambda: [(0.5, 0), (1, 0.5), (0.5, 1), (0, 0.5)],
+    'star': star_points,
+    'heart': heart_points,
+}
+
+
+def shape_mask(size, shape, radius=10):
+    """An 'L' mask the size of the image: 255 inside the shape, 0 outside, smooth in between.
+    radius is for 'rounded': the corner radius as a percentage of the shorter side (50 = fully round ends)."""
+    from PIL import ImageDraw
+    w, h = size
+    k = max(1, min(MASK_SUPERSAMPLE, MASK_MAX_SIDE // max(w, h)))
+    big = Image.new('L', (w * k, h * k), 0)
+    draw = ImageDraw.Draw(big)
+    box = (0, 0, w * k - 1, h * k - 1)
+    if shape == 'rounded':
+        draw.rounded_rectangle(box, radius=min(w, h) * k * min(max(radius, 0), 50) / 100, fill=255)
+    elif shape == 'circle':
+        draw.ellipse(box, fill=255)
+    else:
+        draw.polygon([(x * (w * k - 1), y * (h * k - 1)) for x, y in SHAPE_POLYGONS[shape]()], fill=255)
+    return big.resize((w, h), Image.Resampling.LANCZOS) if k > 1 else big
+
+
+def apply_shape(img, shape, radius=10):
+    """Cut an RGBA image to a shape; whatever was already transparent stays transparent."""
+    from PIL import ImageChops
+    img = img.convert('RGBA')
+    img.putalpha(ImageChops.multiply(img.getchannel('A'), shape_mask(img.size, shape, radius)))
+    return img
+
+
 BG_MODEL = 'u2net'  # general-purpose model; rembg downloads it (~170 MB) on first use
 _bg_session = None
 
@@ -279,12 +335,13 @@ def remove_background(img):
     return remove(img, session=_bg_session).convert('RGBA')
 
 
-def convert_animation(img, dst, pil_format, ratio, size, quality, crop=None):
-    """Crop/resize every frame of an animated image and save it as an animation."""
+def convert_animation(img, dst, pil_format, ratio, size, quality, crop=None, shape=None, radius=10):
+    """Crop/resize (and shape) every frame of an animated image and save it as an animation."""
     frames, durations = [], []
     for frame in ImageSequence.Iterator(img):
         durations.append(frame.info.get('duration', 100))
-        frames.append(fit(frame.convert('RGBA'), ratio, size, crop))
+        frame = fit(frame.convert('RGBA'), ratio, size, crop)
+        frames.append(apply_shape(frame, shape, radius) if shape else frame)
 
     save_args = {'save_all': True, 'append_images': frames[1:], 'duration': durations,
                  'loop': img.info.get('loop', 0)}
@@ -326,16 +383,17 @@ def open_svg(src, ratio, size, crop=None):
 
 
 def convert_image(src, dst, fmt, ratio=None, size=None, quality=80, keep_metadata=False, remove_bg=False,
-                  crop=None):
+                  crop=None, shape=None, radius=10):
     """Returns True if an animation was flattened to its first frame.
-    crop, from the visual crop editor (see apply_crop), replaces the centre crop to ratio."""
+    crop, from the visual crop editor (see apply_crop), replaces the centre crop to ratio.
+    shape (one of SHAPES) cuts the picture to that shape; radius is the 'rounded' corner size in %."""
     pil_format = IMAGE_FORMATS[fmt]
     lossless = quality == LOSSLESS
     is_svg = src.lower().endswith('.svg')
     with (open_svg(src, ratio, size, crop) if is_svg else Image.open(src)) as img:
         animated = getattr(img, 'is_animated', False)
         if animated and pil_format in ANIMATED_FORMATS:
-            convert_animation(img, dst, pil_format, ratio, size, quality, crop)
+            convert_animation(img, dst, pil_format, ratio, size, quality, crop, shape, radius)
             return False
 
         img = ImageOps.exif_transpose(img)  # respect camera rotation before cropping
@@ -353,6 +411,8 @@ def convert_image(src, dst, fmt, ratio=None, size=None, quality=80, keep_metadat
         img = fit(img, ratio, size, crop)
         if remove_bg:  # after resizing: faster, and the model works at low resolution anyway
             img = remove_background(img)
+        if shape:  # last, so the shape is drawn at the final pixel size
+            img = apply_shape(img, shape, radius)
 
         # Formats without alpha support: flatten onto white
         if pil_format in ('JPEG', 'BMP') and img.mode == 'RGBA':
@@ -640,7 +700,7 @@ def same_folder(a, b):
 def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, ratio=None, size=None,
                    quality=80, keep_metadata=False, audio_fmt=None, split_audio_fmt=None, audio_only=False,
                    log=tqdm.write, progress=None, cancel=None, remove_bg=False, trim=None, crops=None,
-                   keep_alpha=True):
+                   keep_alpha=True, shape=None, radius=10):
     """Convert every image, video and/or audio file in input_folder to the given formats.
 
     With split_audio_fmt, videos are written without sound and each video's audio
@@ -658,6 +718,8 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
     use their own crop instead of the centre crop to ratio.
     keep_alpha keeps the transparency of videos that have it (ProRes 4444 or Animation MOVs, WebM
     with alpha, transparent GIFs) when the output type can hold it; MP4 can't.
+    shape (one of SHAPES) cuts images to a rounded rectangle, circle, star...; radius is the
+    'rounded' corner size as a percentage of the shorter side.
     """
     audio_only = audio_only and bool(split_audio_fmt)
     if audio_only:
@@ -701,6 +763,8 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
         raise RuntimeError('Removing backgrounds needs the rembg package. Install it with: pip install "rembg[cpu]"')
     if remove_bg and image_fmt in ('jpg', 'bmp'):
         log(f"Note: {image_fmt.upper()} has no transparency, so removed backgrounds become white.")
+    if shape and image_fmt in ('jpg', 'bmp'):
+        log(f"Note: {image_fmt.upper()} has no transparency, so the area outside the shape becomes white.")
 
     ffmpeg = None
     if any(media in ('video', 'audio', 'extract') for _, media, _ in jobs):
@@ -737,7 +801,7 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
                 if remove_bg and is_animated(src) and IMAGE_FORMATS[fmt] in ANIMATED_FORMATS:
                     log(f"{filename} is animated; background removal only works on still images, so it was left as is.")
                 if convert_image(src, dst, fmt, ratio, size, quality, keep_metadata, remove_bg,
-                                 (crops or {}).get(filename)):
+                                 (crops or {}).get(filename), shape, radius):
                     log(f"{filename} is animated; {fmt.upper()} can't animate, so only the first frame "
                         f"was kept. Use GIF/WEBP/PNG, or convert it as a video.")
             else:
@@ -804,6 +868,16 @@ QUALITY_CHOICES = [
     ('Custom...', CUSTOM),
 ]
 
+SHAPE_CHOICES = [
+    ('None (keep the rectangle)', None),
+    ('Rounded corners', 'rounded'),
+    ('Circle / oval', 'circle'),
+    ('Hexagon', 'hexagon'),
+    ('Diamond', 'diamond'),
+    ('Star', 'star'),
+    ('Heart', 'heart'),
+]
+
 AUDIO_CHOICES = [
     ('MP3   Plays everywhere', 'mp3'),
     ('M4A   AAC, smaller than MP3 at the same quality', 'm4a'),
@@ -831,6 +905,17 @@ def ask_custom(prompt, parser):
             return parser(input(f"{prompt}: "))
         except ValueError as e:
             print(f"  {e}")
+
+
+def parse_radius(text):
+    text = text.strip().rstrip('%')
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 50:
+        raise ValueError("Enter a corner radius from 0 to 50 (% of the shorter side; 50 = fully round)")
+    return value
 
 
 def parse_quality(text):
@@ -890,6 +975,12 @@ def interactive():
         remove_bg = choose("Remove the background from images (needs rembg)?",
                            [('No', False), ('Yes, make it transparent', True)])
 
+    shape, radius = None, 10
+    if image_fmt:
+        shape = choose("Cut images to a shape? (crop to 1:1 for a perfect circle, star...)", SHAPE_CHOICES)
+        if shape == 'rounded':
+            radius = ask_custom("Corner radius, 0-50 (% of the shorter side; 50 = fully round)", parse_radius)
+
     trim = None
     if video_fmt or split_audio_fmt:
         if choose("Cut videos to a time range?", [('No, keep the whole video', False), ('Yes', True)]):
@@ -911,7 +1002,7 @@ def interactive():
     return dict(input_folder=DEFAULT_INPUT, output_folder=DEFAULT_OUTPUT, image_fmt=image_fmt,
                 video_fmt=video_fmt, audio_fmt=audio_fmt, ratio=ratio, size=size, quality=quality,
                 keep_metadata=keep_metadata, split_audio_fmt=split_audio_fmt, audio_only=audio_only,
-                remove_bg=remove_bg, trim=trim, keep_alpha=keep_alpha)
+                remove_bg=remove_bg, trim=trim, keep_alpha=keep_alpha, shape=shape, radius=radius)
 
 
 def main():
@@ -956,6 +1047,11 @@ def run():
     p.add_argument('--remove-bg', action='store_true',
                    help="make image backgrounds transparent (needs: pip install \"rembg[cpu]\"); "
                         "JPG and BMP get a white background")
+    p.add_argument('--shape', choices=SHAPES,
+                   help="cut images to a shape; outside it becomes transparent (white for JPG/BMP). "
+                        "Shapes fill the picture, so add -r 1:1 for a perfect circle, star...")
+    p.add_argument('--radius', type=parse_radius, default=10,
+                   help="corner radius for --shape rounded, as %% of the shorter side; 50 = fully round (default: 10)")
     p.add_argument('--start', help="cut videos (and audio taken from them) from this time, e.g. 0:30 or 1:02:03")
     p.add_argument('--end', help="cut videos (and audio taken from them) at this time, e.g. 1:01")
     p.add_argument('--no-alpha', action='store_true',
@@ -997,6 +1093,8 @@ def run():
 
     if args.remove_bg and 'image' not in kinds:
         p.error("--remove-bg needs -m image, both or all")
+    if args.shape and 'image' not in kinds:
+        p.error("--shape needs -m image, both or all")
     if trim and 'video' not in kinds and not args.audio_only:
         p.error("--start/--end need -m video, both or all")
 
@@ -1008,7 +1106,8 @@ def run():
 
     process_folder(args.input, args.output, fmts.get('image'), fmts.get('video'), args.ratio, args.size,
                    args.quality, args.keep_metadata, fmts.get('audio'), split_audio_fmt, args.audio_only,
-                   remove_bg=args.remove_bg, trim=trim, keep_alpha=not args.no_alpha)
+                   remove_bg=args.remove_bg, trim=trim, keep_alpha=not args.no_alpha,
+                   shape=args.shape, radius=args.radius)
 
 
 if __name__ == '__main__':
