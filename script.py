@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from collections import namedtuple
 
 from PIL import Image, ImageOps, ImageSequence
 from tqdm import tqdm
@@ -35,6 +37,9 @@ AUDIO_EXTS = ('.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg', '.oga', '.opus', 
 AUDIO_FORMATS = ('mp3', 'm4a', 'opus', 'flac')
 LOSSY_AUDIO_FORMATS = ('mp3', 'm4a', 'opus')
 ANIMATED_FORMATS = ('GIF', 'WEBP', 'PNG')  # image formats Pillow can save with multiple frames
+FRAME_EXTS = ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp', '.bmp')  # still images usable as sequence frames
+DEFAULT_FPS = 24
+GIF_MAX_FPS = 50  # GIF delays are in 1/100 s, and browsers slow anything faster than 50 fps down to 10 fps
 
 LOSSLESS = 'lossless'  # special quality value: no added compression loss
 FIXED_QUALITY_FORMATS = ('png', 'tiff', 'bmp', 'gif', 'ico', 'flac')  # the quality setting has no effect
@@ -60,6 +65,17 @@ def parse_size(text):
     if not m or int(m.group(1)) <= 0 or int(m.group(2)) <= 0:
         raise ValueError(f"Invalid size '{text}' (use e.g. 1920x1080)")
     return int(m.group(1)), int(m.group(2))
+
+
+def parse_fps(text):
+    """'24' -> 24.0, '29.97' -> 29.97 frames per second."""
+    try:
+        value = float(str(text).strip())
+    except ValueError:
+        value = 0
+    if not 0 < value <= 240:
+        raise ValueError(f"Invalid frame rate '{text}' (use e.g. 24, 30 or 12.5; up to 240)")
+    return value
 
 
 def parse_time(text):
@@ -173,6 +189,76 @@ def collect_files(input_folder, media):
     return sorted(f for f in os.listdir(input_folder)
                   if f.lower().endswith(VIDEO_EXTS)
                   or (f.lower().endswith('.gif') and is_animated(os.path.join(input_folder, f))))
+
+
+class Sequence(namedtuple('Sequence', 'name ext frames label')):
+    """Numbered still images that are converted together as one video.
+
+    name is the output's base name, ext tells clashing outputs apart (see assign_output_names),
+    frames are paths relative to the input folder in playing order, and label is how messages show it.
+    """
+
+
+FRAME_NUMBER = re.compile(r'^(.*?)(\d+)$')  # 'render_0042' -> ('render_', '0042')
+
+
+def natural_key(name):
+    """Sort key that puts 'frame2' before 'frame10'."""
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r'(\d+)', name)]
+
+
+def find_sequences(input_folder, output_folder=None):
+    """Find image sequences to turn into videos:
+
+    - loose files in input_folder whose names differ only in a trailing number, e.g.
+      'shot_1920x1080_00000.png', 'shot_1920x1080_00001.png' (named 'shot_1920x1080'). Earlier numbers
+      in the name are part of the sequence's name; gaps in the numbering are fine.
+    - each subfolder holding two or more images, named after the folder (frames in natural order).
+
+    A sequence needs at least two frames of the same file type.
+    """
+    groups = {}
+    for f in os.listdir(input_folder):
+        stem, ext = os.path.splitext(f)
+        m = FRAME_NUMBER.match(stem)
+        if m and ext.lower() in FRAME_EXTS and os.path.isfile(os.path.join(input_folder, f)):
+            groups.setdefault((m.group(1).lower(), ext.lower()), []).append((int(m.group(2)), f))
+
+    sequences = []
+    for (_, ext), numbered in groups.items():
+        if len(numbered) < 2:
+            continue
+        numbered.sort()
+        frames = [f for _, f in numbered]
+        prefix, first = FRAME_NUMBER.match(os.path.splitext(frames[0])[0]).groups()
+        last = FRAME_NUMBER.match(os.path.splitext(frames[-1])[0]).group(2)
+        name = prefix.rstrip(' ._-') or 'sequence'
+        sequences.append(Sequence(name, ext.lstrip('.'), frames, f"{prefix}[{first}-{last}]{ext}"))
+
+    for d in os.listdir(input_folder):
+        sub = os.path.join(input_folder, d)
+        if d.startswith('.') or not os.path.isdir(sub) or (output_folder and same_folder(sub, output_folder)):
+            continue
+        frames = sorted((f for f in os.listdir(sub)
+                         if f.lower().endswith(FRAME_EXTS) and os.path.isfile(os.path.join(sub, f))),
+                        key=natural_key)
+        if len(frames) >= 2:
+            sequences.append(Sequence(d, 'frames', [os.path.join(d, f) for f in frames], f"folder '{d}'"))
+    return sorted(sequences, key=lambda s: natural_key(s.name))
+
+
+def sequence_alpha(paths):
+    """probe()'s alpha for an image sequence: [] when the first, middle or last frame has see-through
+    pixels, else None. Renders are often saved as RGBA with every pixel solid; those count as opaque."""
+    for path in dict.fromkeys((paths[0], paths[len(paths) // 2], paths[-1])):
+        try:
+            with Image.open(path) as im:
+                if (im.mode in ('RGBA', 'LA', 'PA') or 'transparency' in im.info) \
+                        and im.convert('RGBA').getchannel('A').getextrema()[0] < 255:
+                    return []
+        except OSError:
+            pass
+    return None
 
 
 # ---------- images ----------
@@ -467,7 +553,7 @@ def is_interlaced(ffmpeg, src, frames=300, start=None):
     return (tff + bff) > 2 * progressive
 
 
-def build_video_filter(ratio, size, interlaced, fmt):
+def build_video_filter(ratio, size, interlaced, fmt, gif_fps=15):
     filters = []
 
     # De-interlace: always process frames flagged as interlaced; if detection
@@ -492,7 +578,7 @@ def build_video_filter(ratio, size, interlaced, fmt):
     filters.append('setsar=1')
 
     if fmt == 'gif':
-        filters.append('fps=15')
+        filters.append(f'fps={gif_fps:g}')
         return ','.join(filters) + ',split[a][b];[a]palettegen[p];[b][p]paletteuse'
     return ','.join(filters)
 
@@ -535,22 +621,34 @@ def probe(ffmpeg, src):
 
 
 def convert_video(ffmpeg, src, dst, fmt, ratio=None, size=None, quality=80, keep_metadata=False,
-                  strip_audio=False, duration=None, watch=None, trim=None, alpha=None, keep_alpha=True):
+                  strip_audio=False, duration=None, watch=None, trim=None, alpha=None, keep_alpha=True,
+                  sequence_fps=None):
     """alpha: probe()'s alpha for the source (None = opaque). With keep_alpha the transparency is kept
-    when fmt can hold it (MP4 can't); otherwise transparent areas are flattened onto black."""
+    when fmt can hold it (MP4 can't); otherwise transparent areas are flattened onto black.
+
+    With sequence_fps, src is an ffmpeg concat list of still frames (see convert_sequence) played at
+    that many frames per second."""
     lossless = quality == LOSSLESS
     keep = alpha is not None and keep_alpha and fmt in ALPHA_VIDEO_FORMATS
     start, length, duration = resolve_trim(trim, duration)
-    interlaced = not src.lower().endswith('.gif') and is_interlaced(ffmpeg, src, start=start)
-    vf = build_video_filter(ratio, size, interlaced, fmt)
+    sequence = sequence_fps is not None
+    interlaced = not sequence and not src.lower().endswith('.gif') and is_interlaced(ffmpeg, src, start=start)
+    gif_fps = min(sequence_fps, GIF_MAX_FPS) if sequence else 15
+    vf = build_video_filter(ratio, size, interlaced, fmt, gif_fps)
     if alpha is not None and not keep:
         # Just dropping alpha shows whatever colour hides under transparent pixels; premultiplying
         # fades them to black first, the way a player would show them over a black background
         vf = 'premultiply=inplace=1,format=' + ('rgb24,' if fmt == 'gif' else 'yuv444p,') + vf
 
-    # -ss before -i seeks quickly, and since everything is re-encoded the cut is still frame-accurate
-    cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y'] + (['-ss', str(start)] if start else [])
-    cmd += (alpha or []) + ['-i', src]
+    seek = ['-ss', str(start)] if start else []
+    cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y']
+    if sequence:
+        # -r gives the frames their timing. Seeking before the input would go by the concat list's own
+        # timestamps, so a sequence is cut after decoding instead
+        cmd += ['-f', 'concat', '-safe', '0', '-r', f'{sequence_fps:g}', '-i', src] + seek
+    else:
+        # -ss before -i seeks quickly, and since everything is re-encoded the cut is still frame-accurate
+        cmd += seek + (alpha or []) + ['-i', src]
     if length:
         cmd += ['-t', str(length)]
     if fmt == 'gif':
@@ -610,6 +708,23 @@ def convert_video(ffmpeg, src, dst, fmt, ratio=None, size=None, quality=80, keep
     return interlaced
 
 
+def convert_sequence(ffmpeg, frames, dst, fmt, fps=DEFAULT_FPS, ratio=None, size=None, quality=80,
+                     keep_metadata=False, watch=None, trim=None, alpha=None, keep_alpha=True):
+    """Turn still frames (full paths, in playing order) into a video or GIF at fps frames per second.
+    The frames are handed to ffmpeg as a list, so any names and gaps in the numbering work."""
+    fd, list_path = tempfile.mkstemp(prefix='frames-', suffix='.txt')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            for path in frames:
+                path = os.path.abspath(path).replace('\\', '/').replace("'", "'\\''")  # concat list quoting
+                fh.write(f"file '{path}'\n")
+        convert_video(ffmpeg, list_path, dst, fmt, ratio, size, quality, keep_metadata, strip_audio=True,
+                      duration=len(frames) / fps, watch=watch, trim=trim, alpha=alpha, keep_alpha=keep_alpha,
+                      sequence_fps=fps)
+    finally:
+        os.remove(list_path)
+
+
 # ---------- audio ----------
 
 def convert_audio(ffmpeg, src, dst, fmt, quality=80, keep_metadata=False, duration=None, watch=None, trim=None):
@@ -644,26 +759,35 @@ def convert_audio(ffmpeg, src, dst, fmt, quality=80, keep_metadata=False, durati
 
 # ---------- driver ----------
 
+def split_name(item):
+    """(base name, extension without the dot) of a job's input: a file name or a Sequence."""
+    if isinstance(item, Sequence):
+        return item.name, item.ext
+    base, ext = os.path.splitext(item)
+    return base, ext.lstrip('.')
+
+
 def assign_output_names(jobs):
-    """Give each (filename, media, fmt) job a unique output name.
+    """Give each (filename or Sequence, media, fmt) job a unique output name.
 
     Normally 'photo.jpg' -> 'photo.webp'. When several inputs would produce the
     same name (e.g. photo.jpg and photo.png), the source extension is added
-    to each of them: 'photo-jpg.webp', 'photo-png.webp'.
+    to each of them: 'photo-jpg.webp', 'photo-png.webp'. A sequence uses its
+    frames' type ('png'), or 'frames' for a subfolder.
     """
     def key(name):  # Windows file names are case-insensitive
         return name.lower()
 
-    simple = [f"{os.path.splitext(f)[0]}.{fmt}" for f, _, fmt in jobs]
+    simple = [f"{split_name(f)[0]}.{fmt}" for f, _, fmt in jobs]
     counts = {}
     for name in simple:
         counts[key(name)] = counts.get(key(name), 0) + 1
 
     names, used = [], set()
     for (filename, _, fmt), name in zip(jobs, simple):
-        base, ext = os.path.splitext(filename)
+        base, ext = split_name(filename)
         if counts[key(name)] > 1:
-            name = f"{base}-{ext.lstrip('.')}.{fmt}"
+            name = f"{base}-{ext}.{fmt}"
         # Last resort, e.g. an input literally named 'photo-png.jpg'
         n, candidate = 2, name
         while key(candidate) in used:
@@ -700,7 +824,7 @@ def same_folder(a, b):
 def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, ratio=None, size=None,
                    quality=80, keep_metadata=False, audio_fmt=None, split_audio_fmt=None, audio_only=False,
                    log=tqdm.write, progress=None, cancel=None, remove_bg=False, trim=None, crops=None,
-                   keep_alpha=True, shape=None, radius=10):
+                   keep_alpha=True, shape=None, radius=10, fps=DEFAULT_FPS):
     """Convert every image, video and/or audio file in input_folder to the given formats.
 
     With split_audio_fmt, videos are written without sound and each video's audio
@@ -720,6 +844,8 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
     with alpha, transparent GIFs) when the output type can hold it; MP4 can't.
     shape (one of SHAPES) cuts images to a rounded rectangle, circle, star...; radius is the
     'rounded' corner size as a percentage of the shorter side.
+    When videos are converted, image sequences (see find_sequences) become videos too, played at fps
+    frames per second; their frames are then not converted as separate images.
     """
     audio_only = audio_only and bool(split_audio_fmt)
     if audio_only:
@@ -734,21 +860,31 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
 
     jobs = []
     video_files = collect_files(input_folder, 'video') if (video_fmt or audio_only) else []
+    sequences = find_sequences(input_folder, output_folder) if video_fmt else []
     if image_fmt:
-        # When converting both, animated GIFs go through the video pipeline only
-        converted_videos = video_files if video_fmt else []
-        jobs += [(f, 'image', image_fmt) for f in collect_files(input_folder, 'image') if f not in converted_videos]
+        # When converting both, animated GIFs and sequence frames go through the video pipeline only
+        as_video = set(video_files if video_fmt else []) | {f for s in sequences for f in s.frames}
+        jobs += [(f, 'image', image_fmt) for f in collect_files(input_folder, 'image') if f not in as_video]
     for f in video_files:
         if video_fmt:
             jobs.append((f, 'video', video_fmt))
         if split_audio_fmt and not f.lower().endswith('.gif'):  # GIFs never have sound
             jobs.append((f, 'extract', split_audio_fmt))
+    for seq in sequences:
+        log(f"Image sequence: {seq.label}, {len(seq.frames)} frames = {format_time(len(seq.frames) / fps)} "
+            f"at {fps:g} fps")
+        jobs.append((seq, 'sequence', video_fmt))
+    if video_fmt == 'gif' and sequences and fps > GIF_MAX_FPS:
+        log(f"Note: GIF can't play faster than {GIF_MAX_FPS} fps, so sequences drop frames to play at "
+            f"{GIF_MAX_FPS} fps (same length).")
     if audio_fmt:
         jobs += [(f, 'audio', audio_fmt) for f in collect_files(input_folder, 'audio')]
     if not jobs:
         kinds = ' or '.join(k for k, f in (('image', image_fmt), ('video', video_fmt or audio_only),
                                            ('audio', audio_fmt)) if f)
-        log(f"No {kinds} files found in '{input_folder}'.")
+        log(f"No {kinds} files found in '{input_folder}'."
+            + (" Image sequences need two or more numbered frames, e.g. name_0000.png, name_0001.png."
+               if video_fmt else ''))
         return
 
     if quality == LOSSLESS:
@@ -767,7 +903,7 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
         log(f"Note: {image_fmt.upper()} has no transparency, so the area outside the shape becomes white.")
 
     ffmpeg = None
-    if any(media in ('video', 'audio', 'extract') for _, media, _ in jobs):
+    if any(media != 'image' for _, media, _ in jobs):
         ffmpeg = find_ffmpeg()
         if not ffmpeg:
             raise RuntimeError("ffmpeg not found. Install it, or run: pip install imageio-ffmpeg")
@@ -779,14 +915,15 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
         progress(0, total, None, None)
     else:
         work = tqdm(work, desc='Converting', unit='file')
-    for done, ((filename, media, fmt), out_name) in enumerate(work):
+    for done, ((item, media, fmt), out_name) in enumerate(work):
         if cancel and cancel():
             log("Stopped.")
             break
-        src = os.path.join(input_folder, filename)
+        filename = item.label if media == 'sequence' else item
+        src = None if media == 'sequence' else os.path.join(input_folder, item)
         dst = os.path.join(output_folder, out_name)
         current = f"{filename} -> {out_name}"
-        if out_name != f"{os.path.splitext(filename)[0]}.{fmt}":
+        if out_name != f"{split_name(item)[0]}.{fmt}":
             log(f"Name clash: {filename} -> {out_name}")
         if progress:
             progress(done, total, current, None)
@@ -796,6 +933,12 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
                 progress(done, total, current, fraction)
             return bool(cancel and cancel())
 
+        def check_alpha(alpha):
+            if media in ('video', 'sequence') and alpha is not None and keep_alpha and fmt not in ALPHA_VIDEO_FORMATS:
+                log(f"{filename} has transparency, but {fmt.upper()} can't keep it, so it gets a black "
+                    f"background. Choose WEBM or MOV to keep it.")
+
+        watcher = watch if (progress or cancel) else None
         try:
             if media == 'image':
                 if remove_bg and is_animated(src) and IMAGE_FORMATS[fmt] in ANIMATED_FORMATS:
@@ -804,12 +947,15 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
                                  (crops or {}).get(filename), shape, radius):
                     log(f"{filename} is animated; {fmt.upper()} can't animate, so only the first frame "
                         f"was kept. Use GIF/WEBP/PNG, or convert it as a video.")
+            elif media == 'sequence':
+                frames = [os.path.join(input_folder, f) for f in item.frames]
+                alpha = sequence_alpha(frames)
+                check_alpha(alpha)
+                convert_sequence(ffmpeg, frames, dst, fmt, fps, ratio, size, quality, keep_metadata, watcher,
+                                 trim, alpha, keep_alpha)
             else:
                 duration, audio_present, alpha = probe(ffmpeg, src)
-                if media == 'video' and alpha is not None and keep_alpha and fmt not in ALPHA_VIDEO_FORMATS:
-                    log(f"{filename} has transparency, but {fmt.upper()} can't keep it, so it gets a black "
-                        f"background. Choose WEBM or MOV to keep it.")
-                watcher = watch if (progress or cancel) else None
+                check_alpha(alpha)
                 if media == 'audio':
                     convert_audio(ffmpeg, src, dst, fmt, quality, keep_metadata, duration, watcher)
                 elif media == 'extract':
@@ -951,6 +1097,18 @@ def interactive():
     if media in ('audio', 'all'):
         audio_fmt = choose("Output file type for audio:", AUDIO_CHOICES)
 
+    fps = DEFAULT_FPS
+    sequences = find_sequences(DEFAULT_INPUT, DEFAULT_OUTPUT) if video_fmt and os.path.isdir(DEFAULT_INPUT) else []
+    if sequences:
+        print(f"\nFound {len(sequences)} image sequence{'s' if len(sequences) != 1 else ''}, "
+              f"e.g. {sequences[0].label} ({len(sequences[0].frames)} frames).")
+        while True:
+            try:
+                fps = parse_fps(input(f"Frames per second for image sequences [{DEFAULT_FPS}]: ") or DEFAULT_FPS)
+                break
+            except ValueError as e:
+                print(f"  {e}")
+
     ratio = size = None
     if image_fmt or video_fmt:  # cropping and resizing don't apply to audio
         ratio = choose("Crop to aspect ratio:", RATIO_CHOICES)
@@ -1002,7 +1160,7 @@ def interactive():
     return dict(input_folder=DEFAULT_INPUT, output_folder=DEFAULT_OUTPUT, image_fmt=image_fmt,
                 video_fmt=video_fmt, audio_fmt=audio_fmt, ratio=ratio, size=size, quality=quality,
                 keep_metadata=keep_metadata, split_audio_fmt=split_audio_fmt, audio_only=audio_only,
-                remove_bg=remove_bg, trim=trim, keep_alpha=keep_alpha, shape=shape, radius=radius)
+                remove_bg=remove_bg, trim=trim, keep_alpha=keep_alpha, shape=shape, radius=radius, fps=fps)
 
 
 def main():
@@ -1057,6 +1215,10 @@ def run():
     p.add_argument('--no-alpha', action='store_true',
                    help="flatten transparent videos onto black (by default WEBM, MOV, MKV and GIF keep "
                         "transparency; MOV then uses ProRes 4444)")
+    p.add_argument('--fps', type=parse_fps, default=DEFAULT_FPS,
+                   help=f"frame rate for image sequences turned into videos, e.g. 24, 30 or 12.5 (default: "
+                        f"{DEFAULT_FPS}). With -m video/both/all, numbered images such as render_00000.png, "
+                        f"render_00001.png... or a subfolder of frames become one video")
     args = p.parse_args()
 
     valid_formats = {'image': IMAGE_FORMATS, 'video': VIDEO_FORMATS, 'audio': AUDIO_FORMATS}
@@ -1107,7 +1269,7 @@ def run():
     process_folder(args.input, args.output, fmts.get('image'), fmts.get('video'), args.ratio, args.size,
                    args.quality, args.keep_metadata, fmts.get('audio'), split_audio_fmt, args.audio_only,
                    remove_bg=args.remove_bg, trim=trim, keep_alpha=not args.no_alpha,
-                   shape=args.shape, radius=args.radius)
+                   shape=args.shape, radius=args.radius, fps=args.fps)
 
 
 if __name__ == '__main__':

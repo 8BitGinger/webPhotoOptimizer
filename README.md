@@ -8,6 +8,7 @@ A Python script that batch-converts, crops, resizes and compresses images, **vid
 
 - **Images:** PNG, JPG, WebP, TIFF, BMP, GIF, ICO (Windows / favicon icons)
 - **Videos:** MP4, WebM, MOV, MKV, GIF (via ffmpeg). Animated GIFs can be used as video input
+- **Image sequences** (numbered PNG/JPG/TIFF... frames from a render or export) become one MP4, WebM, GIF or other video at the frame rate you choose
 - **Audio:** MP3, M4A (AAC), Opus, FLAC (via ffmpeg)
 - Center-crop to any aspect ratio (or frame each image by hand in the GUI's visual crop editor, with zoom, flip and tilt), and downscale to a maximum size (never upscales)
 - Lossy or lossless output with a single quality setting
@@ -56,6 +57,7 @@ Double-click **`launch_gui.bat`** to open the GUI (see [GUI](#gui)), or use the 
 - **Video sound** (when Videos is ticked): keep it in the video, split it out into a silent video plus an audio file, or **audio only** to save just the sound with no video file. Audio taken from videos uses the Audio type.
 - **Image shape** cuts images to rounded corners (set the radius in the box: % of the shorter side, 50 = fully round), a circle, hexagon, diamond, star or heart. Shapes fill the picture, so pick the 1:1 crop for a perfect circle or star.
 - **Remove background** (when Images is ticked) makes the background transparent. **Cut videos** takes a start and end time (leave one blank for the start or end of the video).
+- **Image sequences** sets the frame rate (fps) for numbered frames turned into videos; see [Image sequences](#image-sequences).
 - Set crop ratio, maximum size, quality and metadata. Choose **Custom...** to type your own value. Options that don't apply to your choices are greyed out.
 - **Visual crop...** opens a crop editor for the images in the input folder. A crop frame in the chosen ratio floats over the picture; **drag** the picture to move it, **scroll** to zoom at the pointer, **flip** or **rotate** it 90°, and **tilt** it up to ±45° to straighten a horizon (a tilted crop zooms in just enough to never show empty corners). Each image you adjust gets a ✓ and is cropped exactly as framed; untouched images use the normal centre crop. **Clear** forgets them all.
 - **Convert** runs in the background with a progress bar, a log, and a live percentage for the video or audio file being encoded. **Stop** cancels immediately, even mid-encode, and removes the unfinished file.
@@ -76,6 +78,7 @@ Running with no arguments walks you through each choice:
 | Quality | Lossless, High (95), Good (80, default), Medium (65), Low (50), or custom 1–100 |
 | Remove background (images only) | No (default) or yes |
 | Cut videos (videos only) | No (default), or yes with a start and end time |
+| Frames per second (only when image sequences are found) | 24 (default), or any rate such as 30 or 12.5 |
 | Keep metadata | No (default) or yes |
 
 The quality prompt is skipped when the chosen formats ignore it (PNG, TIFF, BMP, GIF, ICO, FLAC).
@@ -89,6 +92,7 @@ python script.py [-i INPUT] [-o OUTPUT] [-m {image,video,audio,both,all}] [-f FO
                  [--image-format FMT] [--video-format FMT] [--audio-format FMT]
                  [-a] [--audio-only] [-r RATIO] [-s SIZE] [-q QUALITY] [-k]
                  [--remove-bg] [--shape SHAPE] [--radius PCT] [--start TIME] [--end TIME] [--no-alpha]
+                 [--fps FPS]
 ```
 
 | Flag | Description | Default |
@@ -112,6 +116,7 @@ python script.py [-i INPUT] [-o OUTPUT] [-m {image,video,audio,both,all}] [-f FO
 | `--start` | Cut videos from this time: `0:30`, `1:02:03` or seconds | start of video |
 | `--end` | Cut videos at this time | end of video |
 | `--no-alpha` | Flatten transparent videos onto black instead of keeping their transparency | keep |
+| `--fps` | Frame rate for [image sequences](#image-sequences) turned into videos | `24` |
 
 ### Examples
 
@@ -193,15 +198,23 @@ Turn a clip into an animated GIF:
 python script.py -m video -f gif -s 640x360
 ```
 
+Turn rendered frames (`shot_00000.png`, `shot_00001.png`...) into a 30 fps MP4 and a GIF:
+
+```bash
+python script.py -m video -f mp4 --fps 30
+python script.py -m video -f gif --fps 30 -s 960x540
+```
+
 ## How it works
 
 ### Supported inputs
 
 - **Images:** `.png .jpg .jpeg .jfif .tif .tiff .webp .bmp .gif .ico .svg` (SVG needs `pip install resvg-py`; it is rendered to pixels at the output size)
 - **Videos:** `.mp4 .mov .mkv .avi .webm .m4v .mpg .mpeg .ts .mts .m2ts .vob .wmv .flv`, plus animated `.gif`
+- **Image sequences:** numbered `.png .jpg .jpeg .tif .tiff .webp .bmp` frames (see [Image sequences](#image-sequences))
 - **Audio:** `.mp3 .wav .flac .m4a .aac .ogg .oga .opus .wma .aif .aiff .alac .amr .ape .wv`
 
-Only files directly inside the input folder are processed (subfolders are ignored).
+Only files directly inside the input folder are processed. Subfolders are ignored, except that a subfolder of frames becomes an image sequence when converting videos.
 
 ### Cropping and resizing
 
@@ -218,7 +231,7 @@ Only files directly inside the input folder are processed (subfolders are ignore
 | `lossless` | WebP and video formats are encoded losslessly. JPG uses quality 100 with full colour detail (JPG can't be truly lossless). |
 | PNG, TIFF, BMP | Always lossless, so quality has no effect. |
 | ICO | Lossless. Each icon stores 16, 24, 32, 48, 64, 128 and 256 px versions (only sizes up to the source size). Non-square images are centred on a transparent square; pick the 1:1 crop to fill the icon instead. |
-| GIF | Always limited to 256 colours, so quality has no effect. Video GIFs are 15 fps. |
+| GIF | Always limited to 256 colours, so quality has no effect. Video GIFs are 15 fps; image sequences keep their own frame rate (up to 50 fps). |
 | MP3 | Quality maps to LAME VBR presets: 95 → V0 (~245 kbps), 80 → V2 (~190 kbps), 50 → V5 (~130 kbps). `lossless` uses 320 kbps. |
 | M4A (AAC) | Quality 80 → 192 kbps (max 256). `lossless` uses 256 kbps. |
 | Opus | Quality 80 → 128 kbps (max 192). Best quality per byte, especially for speech. `lossless` uses 192 kbps. |
@@ -289,9 +302,24 @@ By default metadata such as GPS location and recording device is stripped. Use `
 - **Image mode** keeps the animation when the output is GIF, WebP or PNG (APNG). JPG, BMP, TIFF and ICO keep only the first frame, with a warning.
 - **Video mode** picks up animated GIFs as input. MP4/WebM is usually 5–10× smaller than the GIF; embed it with `<video autoplay loop muted playsinline>`. Transparent GIFs stay transparent in WebM (and MOV/MKV/GIF); in MP4 transparent areas become black.
 
+### Image sequences
+
+When **Videos** is ticked (`-m video`, `both` or `all`), numbered still frames are turned into one video each, using the video output type:
+
+- **Loose frames in the input folder** whose names differ only in the number at the end form one sequence, named after the part before the number. `backdrop_matrix_1786490133_1920x1080_00000.png`, `..._00001.png` and so on become `backdrop_matrix_1786490133_1920x1080.mp4`. Numbers earlier in the name are just part of the name.
+- **A subfolder of frames** (for example `input_folder/explosion/`) becomes one sequence named after the folder (`explosion.mp4`), with its images in natural order (`frame2` before `frame10`).
+
+Details:
+
+- A sequence needs at least two frames of the same type. Gaps in the numbering are skipped, and padding doesn't matter (`frame9`, `frame10` work as well as `frame_0009`).
+- The frame rate comes from **Image sequences ... fps** in the GUI, `--fps` on the command line, or a prompt in the menu (default 24). The video's length is frames ÷ fps, so 240 frames at 24 fps is 10 seconds.
+- Crop, size, quality, cut times and transparency work the same as for videos. Frames with see-through pixels stay transparent in WebM, MOV, MKV and GIF; frames that are RGBA but fully solid are treated as opaque.
+- GIF plays at most 50 fps; faster sequences drop frames to 50 fps and keep the same length.
+- When images are converted in the same run, frames that belong to a sequence are only turned into the video, not also converted one by one. A run of numbered photos such as `IMG_0001.jpg`, `IMG_0002.jpg` would count as a sequence too, so convert photos with **Images** alone.
+
 ### Output naming
 
-`photo.jpg` becomes `photo.webp` in the output folder. If several inputs would produce the same name (for example `photo.jpg` and `photo.png`), the source extension is added to each: `photo-jpg.webp` and `photo-png.webp`. Existing files in the output folder with the same name are overwritten.
+`photo.jpg` becomes `photo.webp` in the output folder. If several inputs would produce the same name (for example `photo.jpg` and `photo.png`), the source extension is added to each: `photo-jpg.webp` and `photo-png.webp`. A sequence that clashes gets its frame type (`shot-png.mp4`), or `-frames` for a subfolder. Existing files in the output folder with the same name are overwritten.
 
 ## Troubleshooting
 

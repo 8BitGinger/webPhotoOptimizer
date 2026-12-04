@@ -55,6 +55,7 @@ class App(ttk.Frame):
         self.radius_var = tk.StringVar(value='10')
         self.trim_start = tk.StringVar()
         self.trim_end = tk.StringVar()
+        self.fps_var = tk.StringVar(value=f'{script.DEFAULT_FPS:g}')
 
         self.ratio_var = tk.StringVar(value=script.RATIO_CHOICES[0][0])
         self.size_var = tk.StringVar(value=script.SIZE_CHOICES[3][0])
@@ -153,13 +154,22 @@ class App(ttk.Frame):
         ttk.Label(trim_row, text='e.g. 0:30 to 1:01 (blank = start / end of video)', style='Hint.TLabel').grid(
             row=0, column=4)
 
+        fps_row = ttk.Frame(opts)
+        fps_row.grid(row=7, column=0, columnspan=4, sticky='w', pady=(6, 0))
+        ttk.Label(fps_row, text='Image sequences:').grid(row=0, column=0)
+        self.fps_entry = ttk.Entry(fps_row, textvariable=self.fps_var, width=6)
+        self.fps_entry.grid(row=0, column=1, padx=6)
+        ttk.Label(fps_row, text='fps').grid(row=0, column=2)
+        ttk.Label(fps_row, text='numbered frames (name_00000.png, name_00001.png...) or a subfolder of frames '
+                               'become one video', style='Hint.TLabel').grid(row=0, column=3, padx=(6, 0))
+
         self.alpha_check = ttk.Checkbutton(
             opts, text='Keep video transparency (WEBM, MOV, MKV, GIF; MP4 gets black; MOV becomes ProRes 4444)',
             variable=self.keep_alpha)
-        self.alpha_check.grid(row=7, column=0, columnspan=4, sticky='w', pady=(6, 0))
+        self.alpha_check.grid(row=8, column=0, columnspan=4, sticky='w', pady=(6, 0))
 
         ttk.Checkbutton(opts, text='Keep metadata (camera info, date, GPS location, audio tags)',
-                        variable=self.keep_metadata).grid(row=8, column=0, columnspan=4, sticky='w', pady=(6, 0))
+                        variable=self.keep_metadata).grid(row=9, column=0, columnspan=4, sticky='w', pady=(6, 0))
 
         # Run controls
         controls = ttk.Frame(self)
@@ -240,6 +250,7 @@ class App(ttk.Frame):
                              if n else 'Move, zoom, flip and tilt each image under a crop frame')
         for entry in (self.trim_start_entry, self.trim_end_entry):
             enable(entry, self.do_video.get())
+        enable(self.fps_entry, bool(video_fmt))
 
         # Quality is ignored by always-lossless formats
         uses_quality = any(f and f not in script.FIXED_QUALITY_FORMATS
@@ -272,6 +283,8 @@ class App(ttk.Frame):
         if self.do_video.get():
             trim = script.parse_trim(self.trim_start.get(), self.trim_end.get())
 
+        fps = script.parse_fps(self.fps_var.get()) if video_fmt else script.DEFAULT_FPS
+
         shape, radius = None, 10
         if image_fmt:
             shape = dict(script.SHAPE_CHOICES)[self.shape_combo.get()]
@@ -286,7 +299,7 @@ class App(ttk.Frame):
                     image_fmt=image_fmt, video_fmt=video_fmt, audio_fmt=audio_fmt, ratio=ratio, size=size,
                     quality=quality, keep_metadata=self.keep_metadata.get(), split_audio_fmt=split_fmt,
                     audio_only=audio_only, remove_bg=bool(image_fmt) and self.remove_bg.get(), trim=trim,
-                    crops=crops, keep_alpha=self.keep_alpha.get(), shape=shape, radius=radius)
+                    crops=crops, keep_alpha=self.keep_alpha.get(), shape=shape, radius=radius, fps=fps)
 
     # ---------- actions ----------
 
