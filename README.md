@@ -23,7 +23,14 @@ A Python script that batch-converts, crops, resizes and compresses images, **vid
 
 ## Requirements
 
-- Python 3.9+ (3.11+ for YouTube downloads)
+**On Windows, just double-click `launch_gui.bat`.** If Python or a package is missing, it tells you what and asks before installing it:
+
+- **Python** is downloaded from python.org, installed for your user only (no administrator rights needed) and added to your `PATH`.
+- **Packages** for images, video, audio and YouTube are installed with pip. SVG support and background removal are extras you add yourself (see the table below).
+
+To set things up by hand instead, you need:
+
+- Python 3.11+ (the command-line converter, `script.py`, also runs on 3.9 and 3.10)
 - [Pillow](https://pypi.org/project/pillow/) and [tqdm](https://pypi.org/project/tqdm/)
 - ffmpeg (only needed for videos, audio and YouTube downloads)
 - [yt-dlp](https://pypi.org/project/yt-dlp/) with [Deno](https://pypi.org/project/deno/) (only needed for YouTube downloads)
@@ -39,7 +46,7 @@ This installs everything, including the optional packages and [imageio-ffmpeg](h
 | For | Install |
 | --- | --- |
 | Videos and audio | `pip install imageio-ffmpeg`, or have [ffmpeg](https://ffmpeg.org/download.html) on your `PATH` |
-| YouTube downloads | `python youtube.py --update` (also needs ffmpeg). `launch_gui.bat` does this for you the first time |
+| YouTube downloads | `python youtube.py --update` (also needs ffmpeg). `launch_gui.bat` offers to do this for you |
 | SVG files | `pip install resvg-py` |
 | Background removal | `pip install "rembg[cpu]"`. The first time it runs, rembg downloads its AI model (about 170 MB) to your user folder |
 
