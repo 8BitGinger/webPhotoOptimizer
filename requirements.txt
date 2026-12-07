@@ -1,5 +1,6 @@
 pillow
 tqdm
-imageio-ffmpeg  # bundled ffmpeg for videos and audio; optional if ffmpeg is already on your PATH
+imageio-ffmpeg  # bundled ffmpeg for videos, audio and YouTube downloads; optional if ffmpeg is already on your PATH
+yt-dlp[default,deno]  # optional: only needed for YouTube downloads (needs Python 3.11+); update it often with: python youtube.py --update
 resvg-py  # optional: only needed to convert .svg files
 rembg[cpu]  # optional: only needed for background removal (downloads a ~170 MB model on first use)

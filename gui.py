@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import crop_editor
 import script
+import youtube
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_PATH = os.path.join(BASE_DIR, 'dino.ico')
@@ -27,10 +28,53 @@ SOUND_CHOICES = [
 ]
 
 
+def browse_folder(var):
+    folder = filedialog.askdirectory(initialdir=var.get() if os.path.isdir(var.get()) else BASE_DIR)
+    if folder:
+        var.set(os.path.normpath(folder))
+
+
+def open_folder(var):
+    folder = var.get()
+    os.makedirs(folder, exist_ok=True)
+    os.startfile(folder)
+
+
+def folder_row(parent, row, label, var):
+    ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', pady=2)
+    ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky='ew', padx=6, pady=2)
+    ttk.Button(parent, text='Browse...', command=lambda: browse_folder(var)).grid(row=row, column=2)
+    ttk.Button(parent, text='Open', command=lambda: open_folder(var)).grid(row=row, column=3, padx=(4, 0))
+
+
+class LogBox(ttk.Frame):
+    """A read-only, scrolling list of messages."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.text = tk.Text(self, height=10, state='disabled', wrap='word', bg=SURFACE, fg=FG,
+                            insertbackground=FG, selectbackground=ACCENT, relief='flat',
+                            highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER)
+        self.text.grid(row=0, column=0, sticky='nsew')
+        scroll = ttk.Scrollbar(self, command=self.text.yview)
+        scroll.grid(row=0, column=1, sticky='ns')
+        self.text['yscrollcommand'] = scroll.set
+
+    def add(self, message):
+        self.text.configure(state='normal')
+        self.text.insert('end', message + '\n')
+        self.text.see('end')
+        self.text.configure(state='disabled')
+
+
 class App(ttk.Frame):
-    def __init__(self, root):
-        super().__init__(root, padding=12)
-        self.root = root
+    """The Convert tab: everything that turns files in the input folder into files in the output folder."""
+
+    def __init__(self, parent):
+        super().__init__(parent, padding=12)
+        self.root = self.winfo_toplevel()
         self.messages = queue.Queue()
         self.cancel_requested = threading.Event()
         self.worker = None
@@ -66,9 +110,6 @@ class App(ttk.Frame):
 
         self.build()
         self.update_state()
-        self.grid(sticky='nsew')
-        root.columnconfigure(0, weight=1)
-        root.rowconfigure(0, weight=1)
         self.poll()
 
     # ---------- layout ----------
@@ -78,10 +119,7 @@ class App(ttk.Frame):
         row = 0
 
         for label, var in (('Input folder', self.input_var), ('Output folder', self.output_var)):
-            ttk.Label(self, text=label).grid(row=row, column=0, sticky='w', pady=2)
-            ttk.Entry(self, textvariable=var).grid(row=row, column=1, sticky='ew', padx=6, pady=2)
-            ttk.Button(self, text='Browse...', command=lambda v=var: self.browse(v)).grid(row=row, column=2)
-            ttk.Button(self, text='Open', command=lambda v=var: self.open_folder(v)).grid(row=row, column=3, padx=(4, 0))
+            folder_row(self, row, label, var)
             row += 1
 
         # What to convert
@@ -186,18 +224,10 @@ class App(ttk.Frame):
         ttk.Label(self, textvariable=self.status).grid(row=row, column=0, columnspan=4, sticky='w', pady=(4, 0))
         row += 1
 
-        log_frame = ttk.Frame(self)
-        log_frame.grid(row=row, column=0, columnspan=4, sticky='nsew', pady=(8, 0))
-        log_frame.columnconfigure(0, weight=1)
-        log_frame.rowconfigure(0, weight=1)
+        self.log_box = LogBox(self)
+        self.log_box.grid(row=row, column=0, columnspan=4, sticky='nsew', pady=(8, 0))
         self.rowconfigure(row, weight=1)
-        self.log_text = tk.Text(log_frame, height=10, state='disabled', wrap='word', bg=SURFACE, fg=FG,
-                                insertbackground=FG, selectbackground=ACCENT, relief='flat',
-                                highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER)
-        self.log_text.grid(row=0, column=0, sticky='nsew')
-        scroll = ttk.Scrollbar(log_frame, command=self.log_text.yview)
-        scroll.grid(row=0, column=1, sticky='ns')
-        self.log_text['yscrollcommand'] = scroll.set
+        self.log = self.log_box.add
 
     def option_row(self, parent, r, label, var, values, custom_var, hint):
         ttk.Label(parent, text=label).grid(row=r, column=0, sticky='w', pady=2)
@@ -303,16 +333,6 @@ class App(ttk.Frame):
 
     # ---------- actions ----------
 
-    def browse(self, var):
-        folder = filedialog.askdirectory(initialdir=var.get() if os.path.isdir(var.get()) else BASE_DIR)
-        if folder:
-            var.set(os.path.normpath(folder))
-
-    def open_folder(self, var):
-        folder = var.get()
-        os.makedirs(folder, exist_ok=True)
-        os.startfile(folder)
-
     def open_crop_editor(self):
         if self.editor and self.editor.winfo_exists():
             self.editor.lift()
@@ -340,12 +360,6 @@ class App(ttk.Frame):
             self.editor.destroy()
         self.crops.clear()
         self.update_state()
-
-    def log(self, text):
-        self.log_text.configure(state='normal')
-        self.log_text.insert('end', text + '\n')
-        self.log_text.see('end')
-        self.log_text.configure(state='disabled')
 
     def start(self):
         try:
@@ -412,6 +426,161 @@ class App(ttk.Frame):
         self.root.after(100, self.poll)
 
 
+class YouTubeTab(ttk.Frame):
+    """Saves the audio, or the video with its audio, from YouTube links (see youtube.py)."""
+
+    def __init__(self, parent):
+        super().__init__(parent, padding=12)
+        self.messages = queue.Queue()
+        self.cancel_requested = threading.Event()
+
+        self.links_var = tk.StringVar()
+        self.output_var = tk.StringVar(value=script.DEFAULT_OUTPUT)
+        self.mode = tk.StringVar(value='audio')
+        self.playlist = tk.BooleanVar(value=False)
+        self.status = tk.StringVar()
+
+        self.build()
+        self.update_state()
+        self.poll()
+
+    def build(self):
+        self.columnconfigure(1, weight=1)
+
+        ttk.Label(self, text='YouTube link').grid(row=0, column=0, sticky='w', pady=2)
+        self.links_entry = ttk.Entry(self, textvariable=self.links_var)
+        self.links_entry.grid(row=0, column=1, sticky='ew', padx=6, pady=2)
+        self.links_entry.bind('<Return>', lambda e: self.start())
+        ttk.Button(self, text='Paste', command=self.paste).grid(row=0, column=2, sticky='ew')
+        ttk.Button(self, text='Clear', command=lambda: self.links_var.set('')).grid(
+            row=0, column=3, sticky='ew', padx=(4, 0))
+        ttk.Label(self, text='Separate several links with spaces.', style='Hint.TLabel').grid(
+            row=1, column=1, sticky='w', padx=6)
+        folder_row(self, 2, 'Save to', self.output_var)
+
+        box = ttk.LabelFrame(self, text='What to save', padding=8)
+        box.grid(row=3, column=0, columnspan=4, sticky='ew', pady=(10, 0))
+
+        def mode_row(r, text, value, label, choices, default):
+            ttk.Radiobutton(box, text=text, value=value, variable=self.mode, command=self.update_state).grid(
+                row=r, column=0, sticky='w', pady=2)
+            ttk.Label(box, text=label).grid(row=r, column=1, sticky='w', padx=(16, 6))
+            combo = ttk.Combobox(box, values=[l for l, _ in choices], state='readonly', width=40)
+            combo.current([v for _, v in choices].index(default))
+            combo.grid(row=r, column=2, sticky='w')
+            return combo
+
+        self.audio_combo = mode_row(0, 'Audio only', 'audio', 'File type', youtube.AUDIO_CHOICES, 'mp3')
+        self.resolution_combo = mode_row(1, 'Video with audio (MP4)', 'video', 'Up to', youtube.RESOLUTION_CHOICES,
+                                         youtube.DEFAULT_RESOLUTION)
+        ttk.Label(box, text='Above 1080p YouTube only has VP9/AV1 video, which some older players and editors '
+                            "can't open.", style='Hint.TLabel').grid(row=2, column=0, columnspan=3, sticky='w')
+        ttk.Checkbutton(box, text='Download the whole playlist when the link has one', variable=self.playlist).grid(
+            row=3, column=0, columnspan=3, sticky='w', pady=(6, 0))
+
+        controls = ttk.Frame(self)
+        controls.grid(row=4, column=0, columnspan=4, sticky='ew', pady=(12, 0))
+        controls.columnconfigure(2, weight=1)
+        self.start_btn = ttk.Button(controls, text='Download', command=self.start)
+        self.start_btn.grid(row=0, column=0)
+        self.stop_btn = ttk.Button(controls, text='Stop', command=self.stop, state='disabled')
+        self.stop_btn.grid(row=0, column=1, padx=6)
+        self.progress = ttk.Progressbar(controls, mode='determinate', maximum=1)
+        self.progress.grid(row=0, column=2, sticky='ew', padx=6)
+        self.update_btn = ttk.Button(controls, text='Update downloader', command=self.update_downloader)
+        self.update_btn.grid(row=0, column=3)
+        # A long video title must not widen the window, so the label takes the width it is given
+        ttk.Label(self, textvariable=self.status, width=1).grid(row=5, column=0, columnspan=4, sticky='ew', pady=(4, 0))
+
+        self.log_box = LogBox(self)
+        self.log_box.grid(row=6, column=0, columnspan=4, sticky='nsew', pady=(8, 0))
+        self.rowconfigure(6, weight=1)
+        self.log = self.log_box.add
+        if not youtube.have_ytdlp():
+            self.log('yt-dlp is not installed yet. Click "Update downloader" to install it.')
+
+    def update_state(self):
+        audio = self.mode.get() == 'audio'
+        self.audio_combo.configure(state='readonly' if audio else 'disabled')
+        self.resolution_combo.configure(state='disabled' if audio else 'readonly')
+
+    def paste(self):
+        try:
+            self.links_var.set(' '.join(self.clipboard_get().split()))
+        except tk.TclError:  # the clipboard is empty or holds something other than text
+            pass
+
+    def start(self):
+        if str(self.start_btn.cget('state')) == 'disabled':  # Enter was pressed during a download
+            return
+        try:
+            links = youtube.parse_links(self.links_var.get(), self.playlist.get())
+        except ValueError as e:
+            messagebox.showerror('Check the link', str(e))
+            return
+        settings = dict(links=links, output_folder=self.output_var.get(), mode=self.mode.get(),
+                        audio_fmt=dict(youtube.AUDIO_CHOICES)[self.audio_combo.get()],
+                        resolution=dict(youtube.RESOLUTION_CHOICES)[self.resolution_combo.get()],
+                        playlist=self.playlist.get())
+        self.cancel_requested.clear()
+
+        def job(log):
+            _, failed = youtube.download(**settings, log=log, cancel=self.cancel_requested.is_set,
+                                         progress=lambda *args: self.messages.put(('progress', *args)))
+            if not self.cancel_requested.is_set():  # a stop already logged that it stopped
+                log(f'Finished, {failed} not downloaded.' if failed else 'Finished.')
+
+        self.stop_btn.configure(state='normal')
+        self.run(job)
+
+    def stop(self):
+        self.cancel_requested.set()
+        self.stop_btn.configure(state='disabled')
+        self.status.set('Stopping...')
+
+    def update_downloader(self):
+        self.status.set('Updating...')
+        self.run(youtube.update_ytdlp)
+
+    def run(self, job):
+        """Run job(log) on a worker thread; poll() shows what it reports."""
+        self.start_btn.configure(state='disabled')
+        self.update_btn.configure(state='disabled')
+        self.progress.configure(value=0)
+
+        def work():
+            try:
+                job(lambda message: self.messages.put(('log', message)))
+            except Exception as e:
+                self.messages.put(('log', f'Error: {e}'))
+            self.messages.put(('done',))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll(self):
+        """Drain messages from the worker thread; Tk widgets must only be touched from this thread."""
+        try:
+            while True:
+                kind, *data = self.messages.get_nowait()
+                if kind == 'log':
+                    self.log(data[0])
+                elif kind == 'progress':
+                    text, fraction = data
+                    if not self.cancel_requested.is_set():
+                        self.status.set(text if fraction is None else f'{fraction:.0%}  {text}')
+                    if fraction is not None:
+                        self.progress.configure(value=fraction)
+                else:
+                    self.status.set('')
+                    self.progress.configure(value=0)
+                    self.start_btn.configure(state='normal')
+                    self.update_btn.configure(state='normal')
+                    self.stop_btn.configure(state='disabled')
+        except queue.Empty:
+            pass
+        self.after(100, self.poll)
+
+
 def apply_dark_theme(root):
     root.configure(bg=BG)
     style = ttk.Style(root)
@@ -433,6 +602,11 @@ def apply_dark_theme(root):
         style.configure(widget, background=BG, indicatorbackground=SURFACE, indicatorforeground=FG)
         style.map(widget, background=[('active', BG)],
                   indicatorbackground=[('selected', ACCENT), ('disabled', BG), ('active', BORDER)])
+
+    style.configure('TNotebook', background=BG, tabmargins=(8, 8, 8, 0))
+    style.configure('TNotebook.Tab', background=BG, foreground=MUTED, padding=(14, 5))
+    style.map('TNotebook.Tab', background=[('selected', SURFACE), ('active', BORDER)], foreground=[('selected', FG)],
+              padding=[('selected', (14, 5))])  # clam shrinks the selected tab otherwise
 
     style.configure('TEntry', fieldbackground=SURFACE)
     style.map('TEntry', fieldbackground=[('disabled', BG)])
@@ -490,7 +664,12 @@ def main():
         dark_title_bar(root)
     root.title('Web Media Optimizer')
     root.minsize(640, 600)
-    App(root)
+    tabs = ttk.Notebook(root)
+    tabs.add(App(tabs), text='Convert files')
+    tabs.add(YouTubeTab(tabs), text='YouTube')
+    tabs.grid(sticky='nsew')
+    root.columnconfigure(0, weight=1)
+    root.rowconfigure(0, weight=1)
     root.mainloop()
 
 

@@ -18,22 +18,30 @@ A Python script that batch-converts, crops, resizes and compresses images, **vid
 - **Shape images**: rounded corners, circle, hexagon, diamond, star or heart, with a transparent outside
 - **Cut videos** to an exact time range such as `0:30` to `1:01`
 - Split a video's sound into a separate audio file, leaving a silent video, or save **just the audio** with no video file
+- **Download from YouTube**: just the audio, or the video with its audio (via [yt-dlp](https://github.com/yt-dlp/yt-dlp))
 - Simple desktop **GUI**, an interactive menu, **or** command-line flags for scripting
 
 ## Requirements
 
-- Python 3.9+
+- Python 3.9+ (3.11+ for YouTube downloads)
 - [Pillow](https://pypi.org/project/pillow/) and [tqdm](https://pypi.org/project/tqdm/)
-- ffmpeg (only needed for videos and audio)
+- ffmpeg (only needed for videos, audio and YouTube downloads)
+- [yt-dlp](https://pypi.org/project/yt-dlp/) with [Deno](https://pypi.org/project/deno/) (only needed for YouTube downloads)
+- [resvg-py](https://pypi.org/project/resvg-py/) (only needed for SVG files)
 - [rembg](https://pypi.org/project/rembg/) (only needed for background removal)
 
 ```bash
 pip install -r requirements.txt
 ```
 
-This installs Pillow, tqdm and [imageio-ffmpeg](https://pypi.org/project/imageio-ffmpeg/), which bundles a copy of ffmpeg. If you already have [ffmpeg](https://ffmpeg.org/download.html) on your `PATH`, `pip install pillow tqdm` is enough.
+This installs everything, including the optional packages and [imageio-ffmpeg](https://pypi.org/project/imageio-ffmpeg/), which bundles a copy of ffmpeg. For a smaller install, `pip install pillow tqdm` is the minimum, and you can add only what you need:
 
-Background removal is optional and installed separately: `pip install "rembg[cpu]"`. The first time it runs, rembg downloads its AI model (about 170 MB) to your user folder.
+| For | Install |
+| --- | --- |
+| Videos and audio | `pip install imageio-ffmpeg`, or have [ffmpeg](https://ffmpeg.org/download.html) on your `PATH` |
+| YouTube downloads | `python youtube.py --update` (also needs ffmpeg). `launch_gui.bat` does this for you the first time |
+| SVG files | `pip install resvg-py` |
+| Background removal | `pip install "rembg[cpu]"`. The first time it runs, rembg downloads its AI model (about 170 MB) to your user folder |
 
 ## Quick start
 
@@ -50,7 +58,7 @@ Double-click **`launch_gui.bat`** to open the GUI (see [GUI](#gui)), or use the 
 
 ## GUI
 
-`launch_gui.bat` (or `python gui.py`) opens a window with the same options as the interactive menu:
+`launch_gui.bat` (or `python gui.py`) opens a window with two tabs. **YouTube** downloads from YouTube links (see [YouTube downloads](#youtube-downloads)). **Convert files** has the same options as the interactive menu:
 
 - Pick the input and output folders (defaults are `input_folder` and `output_folder`); **Open** shows a folder in Explorer. The two must be different folders, so your originals can't be overwritten.
 - Tick **Images**, **Videos** and/or **Audio** and choose an output type for each.
@@ -63,6 +71,37 @@ Double-click **`launch_gui.bat`** to open the GUI (see [GUI](#gui)), or use the 
 - **Convert** runs in the background with a progress bar, a log, and a live percentage for the video or audio file being encoded. **Stop** cancels immediately, even mid-encode, and removes the unfinished file.
 
 The GUI uses tkinter, which ships with Python, so it needs no extra packages.
+
+## YouTube downloads
+
+Save just the audio, or the video with its audio, from a YouTube link. Only download videos you own or have permission to use.
+
+In the GUI, open the **YouTube** tab, paste a link, choose **Audio only** or **Video with audio**, and click **Download**. Or use the terminal (`python youtube.py` with no arguments asks you for each choice):
+
+```bash
+python youtube.py audio "https://www.youtube.com/watch?v=VIDEO_ID"            # MP3
+python youtube.py audio "https://www.youtube.com/watch?v=VIDEO_ID" -f m4a
+python youtube.py video "https://www.youtube.com/watch?v=VIDEO_ID"            # MP4, up to 1080p
+python youtube.py video "https://www.youtube.com/watch?v=VIDEO_ID" -r best
+```
+
+Keep the quotes: links often contain `&`, which the terminal would otherwise treat as a command separator.
+
+| Flag | Description | Default |
+| --- | --- | --- |
+| `-o`, `--output` | Folder to save to | `output_folder` next to `youtube.py` |
+| `-f`, `--format` | Audio type: `mp3`, `m4a`, `opus` or `wav` | `mp3` |
+| `-r`, `--resolution` | Maximum video resolution: `2160`, `1440`, `1080`, `720`, `480`, `360` or `best` | `1080` |
+| `-p`, `--playlist` | Download the whole playlist a link belongs to | just the video |
+| `--update` | Install or update yt-dlp, then exit | |
+
+- **Audio:** M4A and Opus are YouTube's own audio, copied without re-encoding when the video has it. MP3 and WAV are converted from the best audio available. Title and artist tags are added where the file type supports them.
+- **Video:** saved as MP4. Up to 1080p, H.264 video with AAC sound is preferred because it plays everywhere. Above that YouTube only has VP9 or AV1, which some older players and editors can't open.
+- **Links:** normal, `youtu.be`, Shorts, YouTube Music and finished live-stream links work, and you can give several at once. Streams that are live right now are skipped, and channel links aren't supported.
+- **Files** are named `Title [video ID]`, and downloading the same thing again replaces the old file. Stopping a download leaves no partial files.
+- To crop, shrink or cut a download, save it to `input_folder` and convert it from the **Convert files** tab.
+
+YouTube changes often, and downloads start failing when yt-dlp is out of date. Click **Update downloader** in the YouTube tab (then restart the app), or run `python youtube.py --update`.
 
 ## Interactive mode
 
@@ -324,6 +363,8 @@ Details:
 ## Troubleshooting
 
 - **"ffmpeg not found"**: install ffmpeg and add it to your `PATH`, or run `pip install imageio-ffmpeg`.
+- **YouTube downloads stopped working**: click **Update downloader** in the YouTube tab and restart the app, or run `python youtube.py --update`. Use Python 3.11 or newer; older versions of Python only get an outdated yt-dlp.
+- **A YouTube video asks you to sign in**: private, members-only and age-restricted videos can't be downloaded, because the app doesn't use your YouTube account.
 - **"No image files found"**: check that your files are directly inside the input folder and have a supported extension.
 - **A file fails to convert**: the error is printed and the script moves on to the next file.
 - **Invalid ratio or size**: use the `W:H` form for ratios (`16:9`) and `WxH` for sizes (`1920x1080`).
