@@ -27,6 +27,12 @@ SOUND_CHOICES = [
     ('Audio only: just the sound, no video file', 'only'),
 ]
 
+DEINTERLACE_CHOICES = [
+    ('Auto: only interlaced videos', 'auto'),
+    ('Always: every video', 'on'),
+    ('Off', 'off'),
+]
+
 
 def browse_folder(var):
     folder = filedialog.askdirectory(initialdir=var.get() if os.path.isdir(var.get()) else BASE_DIR)
@@ -95,6 +101,7 @@ class App(ttk.Frame):
         self.keep_metadata = tk.BooleanVar(value=False)
         self.remove_bg = tk.BooleanVar(value=False)
         self.keep_alpha = tk.BooleanVar(value=True)
+        self.deinterlace_var = tk.StringVar(value=DEINTERLACE_CHOICES[0][0])
         self.shape_var = tk.StringVar(value=script.SHAPE_CHOICES[0][0])
         self.radius_var = tk.StringVar(value='10')
         self.trim_start = tk.StringVar()
@@ -206,8 +213,17 @@ class App(ttk.Frame):
             variable=self.keep_alpha)
         self.alpha_check.grid(row=8, column=0, columnspan=4, sticky='w', pady=(6, 0))
 
+        deint_row = ttk.Frame(opts)
+        deint_row.grid(row=9, column=0, columnspan=4, sticky='w', pady=(6, 0))
+        ttk.Label(deint_row, text='De-interlace videos:').grid(row=0, column=0)
+        self.deinterlace_combo = ttk.Combobox(deint_row, textvariable=self.deinterlace_var, state='readonly',
+                                              values=[l for l, _ in DEINTERLACE_CHOICES], width=34)
+        self.deinterlace_combo.grid(row=0, column=1, padx=6)
+        ttk.Label(deint_row, text='removes comb-like lines in old TV / camcorder footage',
+                  style='Hint.TLabel').grid(row=0, column=2)
+
         ttk.Checkbutton(opts, text='Keep metadata (camera info, date, GPS location, audio tags)',
-                        variable=self.keep_metadata).grid(row=9, column=0, columnspan=4, sticky='w', pady=(6, 0))
+                        variable=self.keep_metadata).grid(row=10, column=0, columnspan=4, sticky='w', pady=(6, 0))
 
         # Run controls
         controls = ttk.Frame(self)
@@ -281,6 +297,7 @@ class App(ttk.Frame):
         for entry in (self.trim_start_entry, self.trim_end_entry):
             enable(entry, self.do_video.get())
         enable(self.fps_entry, bool(video_fmt))
+        enable(self.deinterlace_combo, bool(video_fmt), readonly=True)
 
         # Quality is ignored by always-lossless formats
         uses_quality = any(f and f not in script.FIXED_QUALITY_FORMATS
@@ -329,7 +346,8 @@ class App(ttk.Frame):
                     image_fmt=image_fmt, video_fmt=video_fmt, audio_fmt=audio_fmt, ratio=ratio, size=size,
                     quality=quality, keep_metadata=self.keep_metadata.get(), split_audio_fmt=split_fmt,
                     audio_only=audio_only, remove_bg=bool(image_fmt) and self.remove_bg.get(), trim=trim,
-                    crops=crops, keep_alpha=self.keep_alpha.get(), shape=shape, radius=radius, fps=fps)
+                    crops=crops, keep_alpha=self.keep_alpha.get(), shape=shape, radius=radius, fps=fps,
+                    deinterlace=dict(DEINTERLACE_CHOICES)[self.deinterlace_combo.get()])
 
     # ---------- actions ----------
 

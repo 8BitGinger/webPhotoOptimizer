@@ -539,26 +539,42 @@ def convert_image(src, dst, fmt, ratio=None, size=None, quality=80, keep_metadat
 
 # ---------- videos ----------
 
-def is_interlaced(ffmpeg, src, frames=300, start=None):
-    """Run ffmpeg's idet filter on the first frames (from start, if cutting) and report whether most are interlaced."""
-    cmd = [ffmpeg, '-hide_banner', '-nostats'] + (['-ss', str(start)] if start else []) + ['-i', src, '-map', '0:v:0',
-           '-vf', 'idet', '-frames:v', str(frames), '-an', '-f', 'null', '-']
-    result = run_ffmpeg(cmd)
-    # ffmpeg may print several summaries (e.g. after a filter reinit); the last one is the real total
-    matches = re.findall(r'Multi frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)', result.stderr)
-    if not matches:
-        return False
-    tff, bff, progressive = map(int, matches[-1])
-    # Be conservative: detail-heavy progressive footage can produce some false TFF/BFF hits
-    return (tff + bff) > 2 * progressive
+DEINTERLACE_MODES = ('auto', 'on', 'off')
 
 
-def build_video_filter(ratio, size, interlaced, fmt, gif_fps=15):
+def is_interlaced(ffmpeg, src, start=None, length=None, samples=6, frames=120):
+    """Run ffmpeg's idet filter on a few short stretches spread across the video (or the cut part of it)
+    and report whether most frames that show motion are interlaced.
+
+    Sampling only the opening would miss interlacing behind a black, title or still intro: frames
+    without motion show no combing, so idet can't tell and calls them undetermined."""
+    start = start or 0
+    if length and length > samples * frames / 25:
+        points = [start + length * (i + 0.5) / samples for i in range(samples)]
+    else:  # short or unknown length: one pass from the start
+        points, frames = [start], frames * samples
+    tff = bff = progressive = 0
+    for point in points:
+        cmd = [ffmpeg, '-hide_banner', '-nostats'] + (['-ss', f'{point:.3f}'] if point else []) + [
+               '-i', src, '-map', '0:v:0', '-vf', 'idet', '-frames:v', str(frames), '-an', '-f', 'null', '-']
+        # ffmpeg may print several summaries (e.g. after a filter reinit); the last one is the real total
+        matches = re.findall(r'Multi frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)',
+                             run_ffmpeg(cmd).stderr)
+        if matches:
+            t, b, p = map(int, matches[-1])
+            tff, bff, progressive = tff + t, bff + b, progressive + p
+    # Be conservative: detail-heavy progressive footage can produce false TFF/BFF hits, but those
+    # scatter across both field orders, while real interlacing keeps one order throughout
+    return max(tff, bff) > 2 * (progressive + min(tff, bff))
+
+
+def build_video_filter(ratio, size, interlaced, fmt, gif_fps=15, deinterlace='auto'):
     filters = []
 
-    # De-interlace: always process frames flagged as interlaced; if detection
-    # found interlacing (often unflagged), process every frame.
-    filters.append(f"bwdif=mode=send_frame:deint={'all' if interlaced else 'interlaced'}")
+    # De-interlace (bwdif): with 'auto', always process frames flagged as interlaced, and every frame
+    # if detection found interlacing (often unflagged); 'on' processes every frame; 'off' none.
+    if deinterlace != 'off':
+        filters.append(f"bwdif=mode=send_frame:deint={'all' if interlaced else 'interlaced'}")
 
     if ratio:
         rw, rh = ratio
@@ -622,8 +638,11 @@ def probe(ffmpeg, src):
 
 def convert_video(ffmpeg, src, dst, fmt, ratio=None, size=None, quality=80, keep_metadata=False,
                   strip_audio=False, duration=None, watch=None, trim=None, alpha=None, keep_alpha=True,
-                  sequence_fps=None):
-    """alpha: probe()'s alpha for the source (None = opaque). With keep_alpha the transparency is kept
+                  sequence_fps=None, deinterlace='auto'):
+    """deinterlace: 'auto' detects interlacing, 'on' de-interlaces every frame, 'off' never does.
+    Returns True if every frame was de-interlaced.
+
+    alpha: probe()'s alpha for the source (None = opaque). With keep_alpha the transparency is kept
     when fmt can hold it (MP4 can't); otherwise transparent areas are flattened onto black.
 
     With sequence_fps, src is an ffmpeg concat list of still frames (see convert_sequence) played at
@@ -632,9 +651,14 @@ def convert_video(ffmpeg, src, dst, fmt, ratio=None, size=None, quality=80, keep
     keep = alpha is not None and keep_alpha and fmt in ALPHA_VIDEO_FORMATS
     start, length, duration = resolve_trim(trim, duration)
     sequence = sequence_fps is not None
-    interlaced = not sequence and not src.lower().endswith('.gif') and is_interlaced(ffmpeg, src, start=start)
+    if sequence:  # rendered frames are never interlaced
+        deinterlace = 'off'
+    if deinterlace == 'auto':
+        interlaced = not src.lower().endswith('.gif') and is_interlaced(ffmpeg, src, start, length or duration)
+    else:
+        interlaced = deinterlace == 'on'
     gif_fps = min(sequence_fps, GIF_MAX_FPS) if sequence else 15
-    vf = build_video_filter(ratio, size, interlaced, fmt, gif_fps)
+    vf = build_video_filter(ratio, size, interlaced, fmt, gif_fps, deinterlace)
     if alpha is not None and not keep:
         # Just dropping alpha shows whatever colour hides under transparent pixels; premultiplying
         # fades them to black first, the way a player would show them over a black background
@@ -824,7 +848,7 @@ def same_folder(a, b):
 def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, ratio=None, size=None,
                    quality=80, keep_metadata=False, audio_fmt=None, split_audio_fmt=None, audio_only=False,
                    log=tqdm.write, progress=None, cancel=None, remove_bg=False, trim=None, crops=None,
-                   keep_alpha=True, shape=None, radius=10, fps=DEFAULT_FPS):
+                   keep_alpha=True, shape=None, radius=10, fps=DEFAULT_FPS, deinterlace='auto'):
     """Convert every image, video and/or audio file in input_folder to the given formats.
 
     With split_audio_fmt, videos are written without sound and each video's audio
@@ -965,8 +989,8 @@ def process_folder(input_folder, output_folder, image_fmt=None, video_fmt=None, 
                         log(f"{filename} has no audio track; no audio file was created")
                 elif convert_video(ffmpeg, src, dst, fmt, ratio, size, quality, keep_metadata,
                                    bool(split_audio_fmt), duration, watcher, trim,
-                                   alpha, keep_alpha):
-                    log(f"De-interlaced {filename}")
+                                   alpha, keep_alpha, deinterlace=deinterlace) and deinterlace == 'auto':
+                    log(f"{filename} was interlaced, so it was de-interlaced")
         except Cancelled:
             if os.path.exists(dst):  # ffmpeg was killed mid-write, so the file is incomplete
                 os.remove(dst)
@@ -1154,13 +1178,20 @@ def interactive():
         keep_alpha = choose("Keep transparency in videos that have it?",
                             [('Yes, keep it transparent', True), ('No, flatten onto black', False)])
 
+    deinterlace = 'auto'
+    if video_fmt:
+        deinterlace = choose("De-interlace videos (removes the comb-like lines in old TV and camcorder footage)?",
+                             [('Auto: only videos that are interlaced', 'auto'),
+                              ('Always: de-interlace every video', 'on'), ('Off', 'off')])
+
     keep_metadata = choose("Keep metadata (camera info, date, GPS location, audio tags)?",
                            [('No, strip it (smaller, more private)', False), ('Yes, keep it', True)])
 
     return dict(input_folder=DEFAULT_INPUT, output_folder=DEFAULT_OUTPUT, image_fmt=image_fmt,
                 video_fmt=video_fmt, audio_fmt=audio_fmt, ratio=ratio, size=size, quality=quality,
                 keep_metadata=keep_metadata, split_audio_fmt=split_audio_fmt, audio_only=audio_only,
-                remove_bg=remove_bg, trim=trim, keep_alpha=keep_alpha, shape=shape, radius=radius, fps=fps)
+                remove_bg=remove_bg, trim=trim, keep_alpha=keep_alpha, shape=shape, radius=radius, fps=fps,
+                deinterlace=deinterlace)
 
 
 def main():
@@ -1176,8 +1207,8 @@ def run():
         return
 
     p = argparse.ArgumentParser(
-        description="Crop, resize and convert images or videos, and compress audio. Videos are de-interlaced "
-                    "automatically. Run with no arguments for interactive mode.")
+        description="Crop, resize and convert images or videos, and compress audio. Interlaced videos are "
+                    "de-interlaced automatically (see --deinterlace). Run with no arguments for interactive mode.")
     p.add_argument('-i', '--input', default=DEFAULT_INPUT,
                    help="input folder (default: input_folder next to this script)")
     p.add_argument('-o', '--output', default=DEFAULT_OUTPUT,
@@ -1215,6 +1246,9 @@ def run():
     p.add_argument('--no-alpha', action='store_true',
                    help="flatten transparent videos onto black (by default WEBM, MOV, MKV and GIF keep "
                         "transparency; MOV then uses ProRes 4444)")
+    p.add_argument('--deinterlace', choices=DEINTERLACE_MODES, default='auto',
+                   help="auto: de-interlace videos found to be interlaced; on: de-interlace every video, "
+                        "for interlacing auto misses; off: never (default: auto)")
     p.add_argument('--fps', type=parse_fps, default=DEFAULT_FPS,
                    help=f"frame rate for image sequences turned into videos, e.g. 24, 30 or 12.5 (default: "
                         f"{DEFAULT_FPS}). With -m video/both/all, numbered images such as render_00000.png, "
@@ -1269,7 +1303,7 @@ def run():
     process_folder(args.input, args.output, fmts.get('image'), fmts.get('video'), args.ratio, args.size,
                    args.quality, args.keep_metadata, fmts.get('audio'), split_audio_fmt, args.audio_only,
                    remove_bg=args.remove_bg, trim=trim, keep_alpha=not args.no_alpha,
-                   shape=args.shape, radius=args.radius, fps=args.fps)
+                   shape=args.shape, radius=args.radius, fps=args.fps, deinterlace=args.deinterlace)
 
 
 if __name__ == '__main__':

@@ -13,7 +13,7 @@ A Python script that batch-converts, crops, resizes and compresses images, **vid
 - Center-crop to any aspect ratio (or frame each image by hand in the GUI's visual crop editor, with zoom, flip and tilt), and downscale to a maximum size (never upscales)
 - Lossy or lossless output with a single quality setting
 - Metadata (EXIF, GPS, camera info) stripped by default for smaller, more private files
-- Automatic de-interlacing for videos
+- Automatic de-interlacing for videos (or always / off)
 - **Remove image backgrounds** (transparent cut-outs, optional, via [rembg](https://github.com/danielgatis/rembg))
 - **Shape images**: rounded corners, circle, hexagon, diamond, star or heart, with a transparent outside
 - **Cut videos** to an exact time range such as `0:30` to `1:01`
@@ -72,6 +72,7 @@ Double-click **`launch_gui.bat`** to open the GUI (see [GUI](#gui)), or use the 
 - **Video sound** (when Videos is ticked): keep it in the video, split it out into a silent video plus an audio file, or **audio only** to save just the sound with no video file. Audio taken from videos uses the Audio type.
 - **Image shape** cuts images to rounded corners (set the radius in the box: % of the shorter side, 50 = fully round), a circle, hexagon, diamond, star or heart. Shapes fill the picture, so pick the 1:1 crop for a perfect circle or star.
 - **Remove background** (when Images is ticked) makes the background transparent. **Cut videos** takes a start and end time (leave one blank for the start or end of the video).
+- **De-interlace videos**: **Auto** fixes only videos found to be interlaced, **Always** de-interlaces every video (use it if comb-like lines remain), **Off** never does.
 - **Image sequences** sets the frame rate (fps) for numbered frames turned into videos; see [Image sequences](#image-sequences).
 - Set crop ratio, maximum size, quality and metadata. Choose **Custom...** to type your own value. Options that don't apply to your choices are greyed out.
 - **Visual crop...** opens a crop editor for the images in the input folder. A crop frame in the chosen ratio floats over the picture; **drag** the picture to move it, **scroll** to zoom at the pointer, **flip** or **rotate** it 90°, and **tilt** it up to ±45° to straighten a horizon (a tilted crop zooms in just enough to never show empty corners). Each image you adjust gets a ✓ and is cropped exactly as framed; untouched images use the normal centre crop. **Clear** forgets them all.
@@ -138,7 +139,7 @@ python script.py [-i INPUT] [-o OUTPUT] [-m {image,video,audio,both,all}] [-f FO
                  [--image-format FMT] [--video-format FMT] [--audio-format FMT]
                  [-a] [--audio-only] [-r RATIO] [-s SIZE] [-q QUALITY] [-k]
                  [--remove-bg] [--shape SHAPE] [--radius PCT] [--start TIME] [--end TIME] [--no-alpha]
-                 [--fps FPS]
+                 [--fps FPS] [--deinterlace {auto,on,off}]
 ```
 
 | Flag | Description | Default |
@@ -163,6 +164,7 @@ python script.py [-i INPUT] [-o OUTPUT] [-m {image,video,audio,both,all}] [-f FO
 | `--end` | Cut videos at this time | end of video |
 | `--no-alpha` | Flatten transparent videos onto black instead of keeping their transparency | keep |
 | `--fps` | Frame rate for [image sequences](#image-sequences) turned into videos | `24` |
+| `--deinterlace` | `auto` de-interlaces videos found to be interlaced, `on` every video, `off` none | `auto` |
 
 ### Examples
 
@@ -325,7 +327,7 @@ By default metadata such as GPS location and recording device is stripped. Use `
 
 ### Video details
 
-- Videos are checked for interlacing and de-interlaced automatically (`bwdif`).
+- Videos are checked for interlacing and de-interlaced automatically (`bwdif`). Short stretches from across the whole video (or the cut part) are checked, so a black or still intro doesn't hide it. If a video still shows comb-like lines, choose **Always** under **De-interlace videos** in the GUI (or `--deinterlace on`); **Off** (`--deinterlace off`) never de-interlaces.
 - MP4/MOV are encoded with `+faststart` so playback can begin before the full download finishes.
 - GIF output is built with a generated palette for better colour and has no audio.
 - With audio only, no video is written; each video produces just its audio file. Videos with no audio track are skipped with a note, and animated GIFs are ignored.
